@@ -60,6 +60,3 @@ async def apagar_antigas(sessao: AsyncSession, antes: datetime, lote: int = 20_0
         if r.rowcount < lote:
             return total
 
-
-async def nomes_aps(sessao: AsyncSession) -> dict[int, str]:
-    return {i: n for i, n in await sessao.execute(text("SELECT id, nome FROM aps"))}

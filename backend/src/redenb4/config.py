@@ -41,6 +41,14 @@ class Config(BaseSettings):
     fator_ambiente: float = 2.0
     alpha_rssi: float = 0.25
 
+    # Vários APs: zona = AP mais próximo. Troca de AP só se o outro estiver melhor por
+    # ZONA_HISTERESE_DB dB durante ZONA_CONFIRMACAO_S segundos, ou se o atual não ouvir
+    # a pulseira há ZONA_PERDA_S segundos.
+    aps_arquivo: Path = RAIZ_REPO / "aps.yaml"
+    zona_histerese_db: float = 6.0
+    zona_confirmacao_s: float = 4.0
+    zona_perda_s: float = 6.0
+
     # Pasta do build do frontend servida pelo FastAPI
     frontend_dist: Path = RAIZ_REPO / "frontend" / "dist"
 

@@ -11,7 +11,8 @@ from pathlib import Path
 import websockets
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..db.repos.aps import garantir_ap
+from ..db.repos.aps import garantir_ap, registrar_radio
+from ..dominio.aps import InfoAp
 from ..dominio.leitura import Leitura
 from ..dominio.mac import bytes_para_mac
 from . import aruba_parser
@@ -25,10 +26,12 @@ AVISO_DESCONHECIDA_S = 300         # repete o aviso de cada MAC não cadastrado 
 
 class ServidorAP:
     def __init__(self, allowlist: Allowlist, processar, fabrica_sessoes: async_sessionmaker[AsyncSession],
-                 dump: bool = False, arquivo_raw: Path | None = None, token: str = "", ao_novo_ap=None):
+                 dump: bool = False, arquivo_raw: Path | None = None, token: str = "", ao_novo_ap=None,
+                 aps: dict[int, InfoAp] | None = None):
         """processar: função que recebe list[Leitura] (o pipeline).
         token: endpointToken esperado no cabeçalho de cada frame (vazio = não valida).
-        ao_novo_ap: callback(ap_id, nome) chamado quando um rádio é visto pela primeira vez."""
+        ao_novo_ap: callback(ap_id, InfoAp) chamado quando um AP é visto pela primeira vez.
+        aps: ap_id -> InfoAp já conhecidos (nome e zona, do aps.yaml), para os logs."""
         self.token = token
         self._ao_novo_ap = ao_novo_ap
         self.allowlist = allowlist
@@ -37,47 +40,70 @@ class ServidorAP:
         self.dump = dump
         self.arquivo_raw = arquivo_raw
         self._dumps_feitos = 0
-        self._cabecalho_mostrado = False
+        self._cabecalhos_mostrados: set[str] = set()     # --dump: um cabeçalho por AP
         self.conexoes = 0
         # Polar vistas pelo AP mas não cadastradas: mac -> (horário, rssi). Útil para cadastrar.
         self.nao_cadastradas: dict[str, tuple[datetime, int | None]] = {}
         self._ultima_varredura = 0.0
         self._ultimo_aviso: dict[str, float] = {}
-        # MAC do rádio BLE do AP -> aps.id. O AP é identificado pelo rádio que ouviu cada
-        # entrada (campo [6]), estável mesmo com DHCP e distinto por AP.
+        # MAC de rede do AP (cabeçalho do frame) -> aps.id. É o MAC do aps.yaml.
         self._aps: dict[str, int] = {}
-        self._avisou_sem_radio = False
+        self._info_aps = aps if aps is not None else {}
+        self._radios_gravados: set[tuple[int, str]] = set()
+        self._avisou_sem_ap = False
 
-    async def _ap_id(self, radio: str | None) -> int | None:
-        if radio is None:
-            if not self._avisou_sem_radio:
-                self._avisou_sem_radio = True
-                log.warning("Entrada do AP sem o MAC do rádio (campo [6]); leituras ficam sem AP")
+    def descrever_ap(self, ap_id: int | None) -> str:
+        info = self._info_aps.get(ap_id)
+        if info is None:
+            return f"AP {ap_id}"
+        return f"{info.nome} ({info.zona or 'sem zona'})"
+
+    async def _ap_id(self, mac_ap: str | None) -> int | None:
+        """aps.id do AP que enviou o frame, pelo MAC do cabeçalho; cria a linha (sem zona)
+        se o AP não estiver no aps.yaml."""
+        if mac_ap is None:
+            if not self._avisou_sem_ap:
+                self._avisou_sem_ap = True
+                log.warning("Frame sem a identificação do AP (cabeçalho [2]); leituras ficam sem zona")
             return None
-        if radio in self._aps:
-            return self._aps[radio]
+        if mac_ap in self._aps:
+            return self._aps[mac_ap]
         try:
             async with self._fabrica() as sessao:
-                ap = await garantir_ap(sessao, radio)
+                ap = await garantir_ap(sessao, mac_ap)
         except Exception:
-            log.exception("Não foi possível registrar o AP %s", radio)
+            log.exception("Não foi possível registrar o AP %s", mac_ap)
             return None
-        log.info("AP identificado pelo rádio %s (id %d)", radio, ap.id)
-        self._aps[radio] = ap.id
+        self._aps[mac_ap] = ap.id
+        if ap.id not in self._info_aps or ap.zona is None:
+            log.warning("AP %s não está no aps.yaml: as pulseiras que ele ouvir ficam 'sem zona'. "
+                        "Inclua-o no aps.yaml e reinicie o servidor.", mac_ap)
         if self._ao_novo_ap is not None:
-            self._ao_novo_ap(ap.id, ap.nome)
+            self._ao_novo_ap(ap.id, InfoAp(ap.nome, ap.zona))
         return ap.id
+
+    async def _gravar_radio(self, ap_id: int | None, radio: str | None) -> None:
+        if ap_id is None or radio is None or (ap_id, radio) in self._radios_gravados:
+            return
+        self._radios_gravados.add((ap_id, radio))
+        try:
+            async with self._fabrica() as sessao:
+                await registrar_radio(sessao, ap_id, radio)
+        except Exception:
+            log.exception("Não foi possível gravar o rádio BLE do AP %s", ap_id)
 
     async def processar_frame(self, frame: bytes, agora: datetime | None = None) -> list[Leitura]:
         """Decodifica um frame e entrega as leituras ao pipeline. Separado do handler para teste."""
         agora = agora or datetime.now(UTC)
         macs = self.allowlist.macs
-        if self.dump and not self._cabecalho_mostrado:
-            self._cabecalho_mostrado = True
-            print("\n===== CABEÇALHO DO PRIMEIRO FRAME =====")
+        info = aruba_parser.extrair_ap(frame)
+        mac_ap = bytes_para_mac(info.mac) if info else None
+        if self.dump and mac_ap not in self._cabecalhos_mostrados:
+            self._cabecalhos_mostrados.add(mac_ap)
+            print(f"\n===== CABEÇALHO DO PRIMEIRO FRAME DO AP {mac_ap} ({info.ip if info else '?'}) =====")
             for linha in aruba_parser.resumir_frame(frame):
                 print("  " + linha)
-            print("=======================================\n")
+            print("=======================================\n", flush=True)
         self._procurar_nao_cadastradas(frame, macs, agora)
         if self.dump and self._dumps_feitos < MAX_DUMPS:
             for _, no in aruba_parser.achar_nos_com_macs(frame, macs):
@@ -86,11 +112,12 @@ class ServidorAP:
                     print("\n===== ENTRADA COM ADVERTISEMENT =====")
                     aruba_parser.mostrar_no(no, macs)
                     print("=====================================\n")
+        ap_id = await self._ap_id(mac_ap)
         leituras = []
         for a in aruba_parser.decodificar_frame(frame, macs):
             radio = bytes_para_mac(a.radio_ap) if a.radio_ap else None
-            leituras.append(Leitura(bytes_para_mac(a.mac), a.bpm, a.rssi, agora, a.payload,
-                                    await self._ap_id(radio), radio))
+            await self._gravar_radio(ap_id, radio)
+            leituras.append(Leitura(bytes_para_mac(a.mac), a.bpm, a.rssi, agora, a.payload, ap_id, radio))
         if leituras:
             self.processar(leituras)
         return leituras
@@ -119,6 +146,7 @@ class ServidorAP:
         if self.dump:
             self._mostrar_requisicao(websocket)
         self.conexoes += 1
+        identificado = False
         try:
             async for msg in websocket:
                 if not isinstance(msg, bytes):
@@ -131,6 +159,13 @@ class ServidorAP:
                 if self.arquivo_raw is not None:
                     with self.arquivo_raw.open("ab") as f:
                         f.write(len(msg).to_bytes(4, "big") + msg)
+                if not identificado:
+                    identificado = True
+                    info = aruba_parser.extrair_ap(msg)
+                    if info is not None:
+                        ap_id = await self._ap_id(bytes_para_mac(info.mac))
+                        log.info("AP %s em %s identificado: %s", bytes_para_mac(info.mac), peer,
+                                 self.descrever_ap(ap_id))
                 try:
                     await self.processar_frame(msg)
                 except Exception:

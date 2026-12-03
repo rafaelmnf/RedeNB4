@@ -1,0 +1,10 @@
+# APs do cluster Aruba e a zona (área) que cada um cobre. Uma zona pode abranger
+# vários laboratórios. O MAC é o MAC de rede do AP (etiqueta / "show ap"), o mesmo
+# que vem no cabeçalho de cada frame. Depois de mudar este arquivo, reinicie o servidor.
+aps:
+  - mac: "90:4c:81:ce:10:e6"
+    nome: AP-NB4-01
+    zona: "Zona 1"
+  - mac: "90:4c:81:ce:52:ee"
+    nome: AP-NB4-02
+    zona: "Zona 2"

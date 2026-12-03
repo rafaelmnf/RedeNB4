@@ -162,6 +162,10 @@ def main(argv=None) -> None:
     for modo, ajuda in (("alto", "BPM sobe para ~170"), ("baixo", "BPM desce para ~40"),
                         ("sumir", "para de enviar (sem sinal)"), ("fora", "BPM 0 (fora do braço)")):
         p.add_argument(f"--{modo}", type=int, nargs="*", metavar="N", help=f"pulseiras (1..n): {ajuda}")
+    p.add_argument("--aps", type=int, default=1, metavar="N",
+                   help="simula N APs (usa os MACs do aps.yaml, na ordem), cada um com a sua conexão")
+    p.add_argument("--andar", type=int, nargs="*", metavar="N",
+                   help="pulseiras (1..n) que vão e voltam entre os APs a cada ~30 s (mudam de zona)")
     p.add_argument("--sumir-apos", type=float, default=0, metavar="S",
                    help="com --sumir: envia normalmente por S segundos e só depois para (testa o alerta de sem sinal)")
     p.set_defaults(func=cmd_simular)

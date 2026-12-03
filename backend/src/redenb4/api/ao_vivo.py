@@ -3,14 +3,20 @@ pelo WebSocket /ws/ao-vivo e pelo status da tela Pulseiras."""
 from datetime import UTC, datetime
 
 from ..config import Config
+from ..dominio.aps import InfoAp
 from ..ingestao.allowlist import Allowlist, PulseiraAceita
 from ..servicos.pipeline import Pipeline, StatusPulseira
 from .schemas import CartaoSaida, StatusSaida
 
 
+def _ap(aps: dict[int, InfoAp], st: StatusPulseira | None) -> InfoAp | None:
+    return aps.get(st.ap_id) if st is not None and st.ap_id is not None else None
+
+
 def montar_cartao(aceita: PulseiraAceita, st: StatusPulseira | None, config: Config,
-                  aps: dict[int, str], agora: datetime | None = None) -> CartaoSaida:
+                  aps: dict[int, InfoAp], agora: datetime | None = None) -> CartaoSaida:
     agora = agora or datetime.now(UTC)
+    ap = _ap(aps, st)
     return CartaoSaida(
         pulseira_id=aceita.pulseira_id,
         mac=aceita.mac,
@@ -27,12 +33,14 @@ def montar_cartao(aceita: PulseiraAceita, st: StatusPulseira | None, config: Con
         rssi=st.rssi if st else None,
         distancia_m=st.distancia_m if st else None,
         ap_id=st.ap_id if st else None,
-        ap=aps.get(st.ap_id) if st and st.ap_id is not None else None,
+        ap=ap.nome if ap else None,
+        zona=ap.zona if ap else None,
         bateria=st.bateria if st else None,
     )
 
 
-def cartoes(allowlist: Allowlist, pipeline: Pipeline, config: Config, aps: dict[int, str]) -> list[CartaoSaida]:
+def cartoes(allowlist: Allowlist, pipeline: Pipeline, config: Config,
+            aps: dict[int, InfoAp]) -> list[CartaoSaida]:
     """Todas as pulseiras ativas, inclusive as que ainda não mandaram nada.
     Vinculadas primeiro, depois por nome."""
     agora = datetime.now(UTC)
@@ -40,9 +48,10 @@ def cartoes(allowlist: Allowlist, pipeline: Pipeline, config: Config, aps: dict[
     return sorted(lista, key=lambda c: (c.pesquisador is None, (c.pesquisador or c.nome).lower(), c.pulseira_id))
 
 
-def status_saida(st: StatusPulseira | None, config: Config, aps: dict[int, str]) -> StatusSaida | None:
+def status_saida(st: StatusPulseira | None, config: Config, aps: dict[int, InfoAp]) -> StatusSaida | None:
     if st is None:
         return None
+    ap = _ap(aps, st)
     return StatusSaida(
         online=st.esta_online(datetime.now(UTC), config.offline_apos_s),
         pesquisador=st.pesquisador,
@@ -52,7 +61,8 @@ def status_saida(st: StatusPulseira | None, config: Config, aps: dict[int, str])
         rssi=st.rssi,
         distancia_m=st.distancia_m,
         ap_id=st.ap_id,
-        ap=aps.get(st.ap_id) if st.ap_id is not None else None,
+        ap=ap.nome if ap else None,
+        zona=ap.zona if ap else None,
         fora_do_braco=st.fora_do_braco,
         bateria=st.bateria,
     )

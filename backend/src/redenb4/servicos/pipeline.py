@@ -1,15 +1,17 @@
-"""Pipeline de processamento: leitura → seletor → status em memória → gravação.
+"""Pipeline de processamento: leitura → seletor (AP mais próximo, sem duplicatas) →
+status em memória → gravação.
 
-Cada estágio é independente para que o segundo AP (deduplicação/zonas), os alertas
-e o envio ao navegador entrem sem reescrever a ingestão.
+Cada estágio é independente: os alertas e o envio ao navegador entram como ouvintes
+(`ao_evento`) sem reescrever a ingestão.
 """
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 
 from ..config import Config
+from ..dominio.aps import InfoAp
 from ..dominio.leitura import Leitura
-from ..dominio.seletor import Seletor
+from ..dominio.seletor import ConfigZona, MudancaZona, Seletor
 from ..dominio.sinal import SuavizadorRssi, estimar_distancia
 from ..ingestao.allowlist import Allowlist
 from .gravador import GravadorLote
@@ -43,14 +45,22 @@ class Pipeline:
     allowlist: Allowlist
     gravador: GravadorLote
     config: Config
-    seletor: Seletor = field(default_factory=Seletor)
+    seletor: Seletor | None = None
 
     def __post_init__(self):
+        if self.seletor is None:
+            c = self.config
+            self.seletor = Seletor(ConfigZona(c.zona_histerese_db, c.zona_confirmacao_s, c.zona_perda_s,
+                                              c.alpha_rssi))
         self.status: dict[int, StatusPulseira] = {}
         self._ultimo_payload: dict[int, bytes] = {}
         self._rssi = SuavizadorRssi(self.config.alpha_rssi)
         self._ouvintes = []
-        self.nomes_aps: dict[int, str] = {}     # aps.id -> nome, para exibir no dashboard
+        self.aps: dict[int, InfoAp] = {}         # aps.id -> nome e zona, para exibir no site
+
+    def zona(self, ap_id: int | None) -> str:
+        info = self.aps.get(ap_id)
+        return info.zona if info and info.zona else "sem zona"
 
     def ao_evento(self, callback) -> None:
         """callback(tipo: str, dados: dict) recebe eventos (ex.: 'leitura')."""
@@ -80,7 +90,7 @@ class Pipeline:
             # Todo advertisement conta como contato, mesmo repetido.
             st.ultimo_contato = leitura.ts
             st.ap_id = leitura.ap_id
-            st.rssi = self._rssi.suavizar(pulseira.mac, leitura.rssi)
+            st.rssi = self._rssi.suavizar(f"{pulseira.mac}@{leitura.ap_id}", leitura.rssi)   # RSSI do AP dono
             st.distancia_m = estimar_distancia(st.rssi, self.config.tx_power, self.config.fator_ambiente)
             st.fora_do_braco = leitura.fora_do_braco
 
@@ -97,9 +107,24 @@ class Pipeline:
             st.ultima_leitura = leitura.ts
             self.gravador.adicionar(leitura.ts, pulseira.pulseira_id, leitura.bpm, leitura.rssi,
                                     leitura.ap_id, pulseira.atribuicao_id)
-            log.info("%s (%s) [%s] | %3d BPM | RSSI %s dBm | ~%s m",
-                     st.nome, st.mac, st.pesquisador or "não vinculada", leitura.bpm, st.rssi, st.distancia_m)
+            log.info("%s (%s) [%s] %s | %3d BPM | RSSI %s dBm | ~%s m",
+                     st.nome, st.mac, st.pesquisador or "não vinculada", self.zona(leitura.ap_id), leitura.bpm,
+                     st.rssi, st.distancia_m)
             self._emitir("leitura", st)
+        for mudanca in self.seletor.tirar_mudancas():
+            self._mudou_de_zona(mudanca)
+
+    def _mudou_de_zona(self, m: MudancaZona) -> None:
+        pulseira = self.allowlist.obter(bytes.fromhex(m.mac.replace(":", "")))
+        st = self.status.get(pulseira.pulseira_id) if pulseira else None
+        if st is None:
+            return
+        st.ap_id = m.para
+        if m.de is None:
+            return                                        # primeira vez que é vista: não é mudança
+        log.info("%s (%s) [%s] mudou de zona: %s → %s", st.nome, st.mac, st.pesquisador or "não vinculada",
+                 self.zona(m.de), self.zona(m.para))
+        self._emitir("status", st)
 
     def esquecer_removidas(self) -> None:
         """Chamado após recarga da allowlist: tira do status as pulseiras que saíram."""
@@ -111,5 +136,6 @@ class Pipeline:
         validos = aceitas.keys()
         for pid in list(self.status):
             if pid not in validos:
+                self.seletor.esquecer(self.status[pid].mac)
                 del self.status[pid]
                 self._ultimo_payload.pop(pid, None)

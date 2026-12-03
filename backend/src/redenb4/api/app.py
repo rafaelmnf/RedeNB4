@@ -10,11 +10,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from ..config import Config, obter_config
+from ..db.repos import aps as repo_aps
 from ..db.repos import limites as repo_limites
 from ..db.repos import usuarios as repo_usuarios
-from ..db.repos.leituras import nomes_aps
 from ..db.sessao import criar_engine, criar_fabrica_sessoes, dsn_asyncpg
 from ..dominio.alertas import MotorAlertas
+from ..dominio.aps import ConfigApsInvalida, carregar_arquivo_aps
 from ..ingestao.allowlist import Allowlist
 from ..ingestao.servidor_ap import ServidorAP
 from ..servicos.alertas import ServicoAlertas
@@ -68,7 +69,7 @@ def criar_app(config: Config | None = None, iniciar_ingestao: bool = True, dump:
             if aceita is None:
                 return
             msg = {"tipo": tipo,
-                   "cartao": montar_cartao(aceita, st, config, pipeline.nomes_aps).model_dump(mode="json")}
+                   "cartao": montar_cartao(aceita, st, config, pipeline.aps).model_dump(mode="json")}
             if tipo == "leitura":
                 msg.update(ts=st.ultima_leitura, bpm=st.ultimo_bpm)
             broadcaster.publicar(msg)
@@ -116,9 +117,16 @@ def criar_app(config: Config | None = None, iniciar_ingestao: bool = True, dump:
         tarefas = []
         servidor_ws = None
         try:
+            aps_config = carregar_arquivo_aps(config.aps_arquivo)
+        except ConfigApsInvalida as exc:
+            raise RuntimeError(f"Arquivo de APs inválido ({config.aps_arquivo}): {exc}") from None
+        if not aps_config:
+            log.warning("Nenhum AP em %s: as pulseiras aparecem 'sem zona'", config.aps_arquivo)
+        try:
             await allowlist.recarregar()
             async with fabrica() as sessao:
-                pipeline.nomes_aps.update(await nomes_aps(sessao))
+                await repo_aps.sincronizar_com_arquivo(sessao, aps_config)
+                pipeline.aps.update(await repo_aps.listar(sessao))
                 motor.definir_limites(repo_limites.para_dominio(await repo_limites.obter_ou_criar(sessao, config)))
             await servico_alertas.iniciar()
             async with fabrica() as sessao:
@@ -138,7 +146,7 @@ def criar_app(config: Config | None = None, iniciar_ingestao: bool = True, dump:
                 log.info("Leituras com mais de %g dia(s) são apagadas a cada hora", config.retencao_leituras_dias)
             servidor_ap = ServidorAP(allowlist, pipeline.processar, fabrica, dump=dump,
                                      arquivo_raw=arquivo_raw, token=config.token_ap,
-                                     ao_novo_ap=pipeline.nomes_aps.__setitem__)
+                                     ao_novo_ap=pipeline.aps.__setitem__, aps=pipeline.aps)
             app.state.servidor_ap = servidor_ap
             servidor_ws = await servidor_ap.servir(config.host, config.porta_ap)
             log.info("Ingestão do AP em ws://%s:%d  (%d pulseiras na allowlist)",

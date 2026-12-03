@@ -231,6 +231,35 @@ def resumir_frame(buf: bytes) -> list[str]:
     return linhas
 
 
+@dataclass(frozen=True, slots=True)
+class InfoAP:
+    """Dados do AP que enviou o frame (cabeçalho [2]). O MAC é o MAC de rede do AP
+    (o mesmo da etiqueta e do aps.yaml), diferente do MAC do rádio BLE das entradas."""
+    mac: bytes
+    ip: str | None
+    firmware: str | None
+
+
+def extrair_ap(frame: bytes) -> InfoAP | None:
+    """Cabeçalho do frame, campo [2]: [1] MAC em texto, [2] MAC (6 bytes), [3] IP,
+    [5] modelo, [6] firmware (confirmado no AP real)."""
+    for campo, wt, v in parse(frame):
+        if campo != 2 or wt != 2:
+            continue
+        mac, ip, firmware = None, None, None
+        for c, w, x in parse(v, strict=True) or []:
+            if w != 2:
+                continue
+            if c == 2 and len(x) == 6:
+                mac = bytes(x)
+            elif c == 3:
+                ip = bytes(x).decode(errors="replace")
+            elif c == 6:
+                firmware = bytes(x).decode(errors="replace")
+        return InfoAP(mac, ip, firmware) if mac is not None else None
+    return None
+
+
 def extrair_token(frame: bytes) -> str | None:
     """endpointToken do AP: cabeçalho do frame, campo [1] (meta) -> [2] (texto)."""
     for campo, wt, v in parse(frame):

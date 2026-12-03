@@ -110,3 +110,25 @@ def test_extrai_token_do_cabecalho():
     assert aruba_parser.extrair_token(montar_frame([], token="polar123")) == "polar123"
     assert aruba_parser.extrair_token(montar_frame([])) == ""
     assert aruba_parser.extrair_token(b"") is None
+
+
+# Cabeçalho [2] (dados do AP) copiado de um frame real do AP-NB4-01.
+CABECALHO_AP_REAL = bytes.fromhex(
+    "0a1139303a34633a38313a63653a31303a65361206904c81ce10e61a0c3139322e3136382e35302e322a0641502d333335"
+    "3213382e31302e302e32332d382e31302e302e32333a053935383534408195afd006"
+)
+
+
+def test_extrai_mac_e_ip_do_ap_do_cabecalho_real():
+    frame = campo_bytes(2, CABECALHO_AP_REAL) + campo_bytes(6, _entrada_real(
+        "02010613ff6b007208e53ee003000000007a010123004505020d18eefe", 145))
+    info = aruba_parser.extrair_ap(frame)
+    assert info.mac == bytes.fromhex("904c81ce10e6")
+    assert info.ip == "192.168.50.2"
+    assert info.firmware == "8.10.0.23-8.10.0.23"
+
+
+def test_extrai_ap_do_frame_do_simulador_e_frame_sem_cabecalho():
+    mac = bytes.fromhex("020000000002")
+    assert aruba_parser.extrair_ap(montar_frame([], ap_mac=mac, ap_ip="10.0.0.2")).mac == mac
+    assert aruba_parser.extrair_ap(campo_bytes(6, b"\x0a\x06" + MAC1)) is None

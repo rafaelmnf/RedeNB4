@@ -43,7 +43,7 @@ function erro(e: unknown) {
 }
 
 /** Status ao vivo (WebSocket) quando a pulseira está ativa; senão, o da última consulta. */
-type StatusLinha = Pick<Cartao, "online" | "fora_do_braco" | "ultimo_contato" | "ultimo_bpm" | "rssi">;
+type StatusLinha = Pick<Cartao, "online" | "fora_do_braco" | "ultimo_contato" | "ultimo_bpm" | "rssi" | "zona" | "ap">;
 
 function BadgeStatus({ p, st }: { p: Pulseira; st?: StatusLinha | StatusPulseira | null }) {
   if (!p.ativa) return <Badge color="gray">desativada</Badge>;
@@ -271,6 +271,7 @@ export function Pulseiras() {
                 <Table.Th>Status</Table.Th>
                 <Table.Th>Último BPM</Table.Th>
                 <Table.Th>Último contato</Table.Th>
+                <Table.Th>Zona</Table.Th>
                 <Table.Th>RSSI</Table.Th>
                 <Table.Th>Ativa</Table.Th>
                 <Table.Th />
@@ -307,6 +308,11 @@ export function Pulseiras() {
                     <Table.Td>
                       <Tooltip label={formatarDataHora(st?.ultimo_contato)}>
                         <span>{haQuantoTempo(st?.ultimo_contato)}</span>
+                      </Tooltip>
+                    </Table.Td>
+                    <Table.Td>
+                      <Tooltip label={st?.ap ? `AP mais próximo: ${st.ap}` : "—"} disabled={!st?.ap}>
+                        <span>{st?.zona ?? (st?.ap ? "sem zona" : "—")}</span>
                       </Tooltip>
                     </Table.Td>
                     <Table.Td>{st?.rssi != null ? `${Math.round(st.rssi)} dBm` : "—"}</Table.Td>
