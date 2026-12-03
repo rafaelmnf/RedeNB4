@@ -4,60 +4,169 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Reads heart rate (BPM) for Polar Verity Sense armbands using an Aruba access point (InstantOS 8.10) as the BLE receiver. The AP streams BLE telemetry over WebSocket to the backend, which decodes it, stores readings in PostgreSQL, and serves a React dashboard. Code, comments, UI, and console output are in Portuguese; keep that convention. `manual AP aruba.pdf` is only the 330-series install guide.
+Real-time heart-rate (BPM) monitoring for **Polar Verity Sense** armbands, using a cluster of **Aruba APs** (InstantOS 8.10, AP-335) as BLE receivers. Each AP streams BLE telemetry over WebSocket to the backend, which decodes it, picks the closest AP per armband (zone), stores readings in PostgreSQL and serves a React site with login, live dashboard, alerts and audit log.
 
-The AP is already filtered on its side (IoT profile: `companyIdentifierFilter 006B` + `perFrameFiltering`), so it forwards only Polar advertisements. The server never sends commands to the AP (no GATT / bleConnect); registering a MAC in the database is all it takes for the server to accept it.
+**Status: finished and validated on real hardware**: 2 APs in one cluster plus 2 Polar armbands, on 2026-11-26 and 2026-12-03. Changes from here on are maintenance or new requests.
+
+Conventions:
+- Code, comments, UI and console/log output are in **Portuguese**. Keep that convention.
+- In the UI, an AP's area is a **"zona"**, never a "sala": one AP may cover several labs.
+
+The AP filters on its side (IoT profile: `companyIdentifierFilter 006B` + `perFrameFiltering`), so it forwards only Polar advertisements. The server never sends commands to the AP (no GATT / bleConnect). Registering a MAC in the database is all it takes for the server to accept an armband. `manual AP aruba.pdf` is only the 330-series install guide.
 
 ## Commands
 
-Windows. Backend uses **uv** (don't use pip/venv directly); DB-only Docker (host port **5434**: a native Windows Postgres holds 5432 and another project's container holds 5433; use 127.0.0.1, not localhost). Config comes from `.env` at the repo root (`.env.example` is the template).
+The project runs on Windows.
+- **Backend:** use **uv** (never pip or venv directly).
+- **Docker:** only the database runs there. Host port is **5434**: a native Windows Postgres holds 5432 and another project's container holds 5433. Use `127.0.0.1`, not `localhost`.
+- **Config:** `.env` at the repo root (template: `.env.example`) plus `aps.yaml` (APs and zones).
 
 ```powershell
 docker compose up -d db
 cd backend
 uv sync
-uv run alembic upgrade head
+uv run alembic upgrade head            # migrations 0001–0007
 uv run redenb4                         # AP ingest ws :8765 + site/API http :8000 (one process)
-uv run redenb4 servidor --dump|--raw   # protobuf dump of first 3 Polar entries / save frames
-uv run redenb4 simular --n 5 --cadastrar [--alto N] [--baixo N] [--sumir N] [--fora N]
+uv run redenb4 servidor --dump|--raw   # header of 1st frame per AP + protobuf of 3 Polar entries / save frames
+uv run redenb4 criar-usuario --admin --email E --nome N   # password via getpass; without --admin = leitor
+uv run redenb4 redefinir-senha --email E
+uv run redenb4 simular --n 3 --cadastrar [--alto N..] [--baixo N..] [--fora N..] [--sumir N.. --sumir-apos S] [--aps 2 --andar N..]
 uv run redenb4 importar-macs           # legacy device_macs.json -> DB
-uv run redenb4 criar-usuario --admin --email E --nome N   # first admin (password via getpass); redefinir-senha --email E
-uv run pytest                          # DB tests use TEST_DATABASE_URL (redenb4_test, auto-created by deploy/initdb); skipped if DB down
-uv run pytest tests/test_parser.py::test_frame_truncado_ainda_entrega_entradas_completas
+uv run pytest                          # DB tests use TEST_DATABASE_URL (redenb4_test, created by deploy/initdb); skipped if DB down
+uv run pytest tests/test_seletor.py::test_troca_so_depois_da_confirmacao
 uv run ruff check src tests alembic
 
 cd frontend
 npm run build                          # tsc + vite -> frontend/dist (served by FastAPI)
 npm run dev                            # :5173, proxies /api and /ws to :8000
-npm run gerar-api                      # regenerate src/api/schema.d.ts from FastAPI OpenAPI
+npm run gerar-api                      # regenerate src/api/schema.d.ts from the FastAPI OpenAPI
 ```
 
-TypeScript is pinned to 6.x: openapi-typescript needs the JS compiler API that TS 7 dropped. On Windows a running `uv run redenb4` locks `redenb4.exe`, so stop it before `uv sync` or a pyproject change.
+Gotchas:
+- **TypeScript is pinned to 6.x:** openapi-typescript needs the JS compiler API that TS 7 dropped. `frontend/.npmrc` sets `legacy-peer-deps`, because openapi-typescript's peer is TS 5.
+- **Locked `redenb4.exe`:** on Windows a running `uv run redenb4` locks it. Stop the server before `uv sync` or a pyproject change, or use `uv run --no-sync`. `npm run gerar-api` calls `uv run` too.
+- **Logged-in API calls:** the whole API requires login. Tests log in via `tests/ajudantes.py` (`criar_usuario_teste`, `entrar`). For manual checks against a running server, create a temporary user with `criar-usuario --senha ...` and delete it afterwards.
+- **No sharing the real ports:** when the user's server holds 8000/8765, test on `PORTA_WEB=8001`/`PORTA_AP=8766`. Clean up any test data you create in the main DB.
 
 ## Architecture
 
-Single process (`api/app.py` lifespan) hosting layered modules, so ingest can later be split into its own process:
+Single process: `api/app.py` lifespan wires everything. The layers are separate modules, so ingest could become its own process later.
 
-- **`ingestao/aruba_parser.py`**: schema-less protobuf parser (moved from `App/servidor_ws.py`). `achar_nos_com_macs()` walks the frame once and finds submessages directly containing an allowlisted MAC (6 raw bytes); `extrair_bpm()` reads the Polar manufacturer data (AD `0xFF`, company `0x006B`, BPM = payload byte 15); `achar_rssi()` reads field 4 (sint32 ZigZag, confirmed on the real AP) and falls back to the old heuristic. Real entry layout: [1] MAC, [2] 0, [3] advertisement, [4] RSSI, [5] 0, [6] AP BLE radio MAC (`radio_ap`); the docstring and `tests/test_parser.py` (real captures) document it. The non-strict parse tolerates frames the AP truncates at ~4096 bytes.
-- **`ingestao/allowlist.py`**: in-memory MAC → `PulseiraAceita` (pulseira + active `atribuicao_id` + pesquisador name) loaded by `repos/pulseiras.listar_ativas()` (outer join on the active atribuição). Triggers `NOTIFY` `pulseiras_alteradas` (pulseiras) and `atribuicoes_alteradas` (atribuicoes, pesquisadores); `Allowlist.escutar()` holds a `LISTEN` connection (auto-reconnect, plus a 60 s periodic reload).
-- **`ingestao/servidor_ap.py`**: `websockets` server, one connection per AP. The AP is identified by its **network MAC from the frame header [2]** (`aruba_parser.extrair_ap`: [1] MAC text, [2] MAC bytes, [3] IP, [6] firmware — confirmed on the real AP), the same MAC as in `aps.yaml`; `aps.identificador` = that MAC, auto-row "sem zona" + warning if not in the file; the entry field [6] BLE radio MAC is only stored in `aps.radio_ble` (migration `0007`). Older IP/radio-identified rows remain as history. `--dump` prints the header of the first frame of each AP. Real AP: `endpointURL ws://192.168.50.10:8765/telemetry`, `transportInterval 2`, `endpointToken` travels inside every frame (header [1] meta → [2] text), not in the WS handshake; it is validated against `TOKEN_AP` (empty = disabled) and a mismatch closes with 1008. Frame top level: [1] meta, [2] AP info (MAC, IP, model, firmware, clock ~6 months off, so server time is used), [6] one entry per device. Unregistered Polars seen by the AP are logged (`ServidorAP.nao_cadastradas`).
-- **Zones / multiple APs**: `aps.yaml` (repo root, `APS_ARQUIVO`; parsed by `dominio/aps.ler_config_aps`) maps AP MAC → nome + zona (a zone = area, may span several labs; never call it "sala" in the UI). Synced into `aps` on startup (`repos/aps.sincronizar_com_arquivo`, file wins); `pipeline.aps: dict[ap_id, InfoAp]`. `dominio/seletor.py` `Seletor` (pure): per pulseira an owner AP (zone) chosen by EMA RSSI per AP; only the owner's readings pass (so the same advertisement heard by two APs is stored once; identical payload also dropped at a handover); switch when another AP is better by `ZONA_HISTERESE_DB` for `ZONA_CONFIRMACAO_S`, or the owner hasn't heard it for `ZONA_PERDA_S`; in the first `confirmacao_s` after first sight a clearly better AP takes over immediately without counting as a zone change. `MudancaZona` events → pipeline logs and emits `status`. `CartaoSaida`/`StatusSaida` have `ap` (name) and `zona`; Dashboard has zone filter buttons, card shows "Zona", Pulseiras has a Zona column. Simulator `--aps N --andar P` (uses `aps.yaml` MACs in order).
-- **`servicos/pipeline.py`**: `Seletor` (above) → in-memory `StatusPulseira` → `GravadorLote`. Every advertisement updates last contact; only identical payloads skip storage; BPM 0 = "fora do braço" (status only, not stored). Each stored reading carries the allowlist's current `atribuicao_id`.
+### Ingest (`ingestao/`)
+
+- **`aruba_parser.py`**: schema-less protobuf parser.
+  - **Frame top level:** [1] meta (`endpointToken` at [1]→[2]); [2] AP info ([1] MAC text, [2] MAC bytes, [3] IP, [5] model, [6] firmware); [6] one entry per device.
+  - **Entry:** [1] MAC, [2] 0, [3] advertisement, [4] RSSI (sint32 ZigZag), [5] 0, [6] the AP's BLE radio MAC.
+  - **BPM:** manufacturer data AD `0xFF`, company `0x006B`, payload byte 15.
+  - **Functions:** `achar_nos_com_macs()` walks the frame once; `extrair_ap()` reads the header; `extrair_token()`.
+  - Non-strict parsing tolerates frames the AP truncates at ~4096 bytes. `tests/test_parser.py` holds real captures.
+- **`servidor_ap.py`**: `websockets` server, one connection per AP.
+  - **Token:** `endpointToken` is checked against `TOKEN_AP` (empty = disabled); a mismatch closes with 1008.
+  - **AP identity:** the AP is identified by its **network MAC from header [2]**, the same MAC as in `aps.yaml`. Unknown APs get an auto-row "sem zona" plus a log warning. The BLE radio MAC is stored only in `aps.radio_ble`.
+  - **Time:** server time is used, because the AP clock is ~6 months off.
+  - **Unregistered Polars** are logged.
+- **`allowlist.py`**: in-memory MAC → `PulseiraAceita` (pulseira + active `atribuicao_id` + pesquisador name), loaded by `repos/pulseiras.listar_ativas()`.
+  - DB triggers `NOTIFY` `pulseiras_alteradas` and `atribuicoes_alteradas`. `escutar()` holds a `LISTEN` connection with auto-reconnect, plus a 60 s safety reload.
+  - Listeners (`ao_mudar`) are only called when the content actually changed.
+
+### Processing (`dominio/` is pure; `servicos/` has I/O)
+
+- **`dominio/seletor.py` `Seletor`** (zones): each pulseira has an **owner AP**, chosen by an EMA RSSI per AP.
+  - **Only the owner's readings pass.** The same advertisement heard by two APs is stored once, and an identical payload is also dropped at a handover.
+  - **Switch** when another AP is better by `ZONA_HISTERESE_DB` (6) for `ZONA_CONFIRMACAO_S` (4 s), or when the owner hasn't heard the pulseira for `ZONA_PERDA_S` (6 s).
+  - **First sight:** in the first `confirmacao_s`, a clearly better AP takes over at once, without counting as a zone change.
+  - Emits `MudancaZona`. With one AP, everything passes.
+- **`dominio/aps.py`**: `ler_config_aps`/`carregar_arquivo_aps` validate `aps.yaml` (raises `ConfigApsInvalida`) and define `InfoAp(nome, zona)`.
+  - On startup the file is synced into `aps` (`repos/aps.sincronizar_com_arquivo`; the file wins).
+  - `pipeline.aps: dict[ap_id, InfoAp]` feeds the UI.
+- **`servicos/pipeline.py`**: Seletor → in-memory `StatusPulseira` → `GravadorLote`.
+  - Every advertisement updates the last contact; only identical payloads skip storage.
+  - **BPM 0 = "fora do braço":** status only, not stored.
+  - Each stored reading carries the current `atribuicao_id` and the owner `ap_id`.
+  - A zone change is logged and emits `status`. Events go to listeners via `ao_evento`.
 - **`servicos/gravador.py`**: buffered `COPY` into `leituras_bpm` through a dedicated asyncpg connection.
-- **`servicos/limpeza.py`**: retention. `LimpezaLeituras` deletes `leituras_bpm` rows older than `RETENCAO_LEITURAS_DIAS` (default 2; 0 = keep all) on startup and every hour, in batches by `ctid` (`repos/leituras.apagar_antigas`), using the BRIN index on `ts` (migration `0005`). Only readings are deleted; so any history/export (stage e) only reaches back that far.
-- **`dominio/`**: pure rules (`mac.py` normalization, `sinal.py` EMA RSSI + log-distance).
-- **DB**: `timestamptz` everywhere, `macaddr UNIQUE`, `leituras_bpm` PK `(id, ts)` (TimescaleDB-compatible). Removing a pulseira with history (readings or atribuições) soft-deletes it (`removida_em`); re-registering the MAC restores the row.
-- **Pesquisadores / atribuições** (migration `0002`): `pesquisadores.email` unique, lowercase, domain checked by `DOMINIO_EMAIL` in `api/schemas.py`. `atribuicoes` = who wears which pulseira, `inicio` always `now()` (no backdating), `fim NULL` = active; `btree_gist` `EXCLUDE` on `tstzrange(inicio, fim, '[)')` per pulseira and per pesquisador, so one person per pulseira and vice versa, with no historical overlap. Only INSERT and `UPDATE fim` (`repos/atribuicoes.py`, which maps SQLSTATE 23P01 to `AtribuicaoConflito` → 409). Deactivating/removing a pulseira or deactivating a pesquisador closes the active atribuição in the same transaction (`encerrar_ativas`). A pesquisador with any atribuição can't be deleted, only deactivated. UI: Pesquisadores page; vincular/desvincular/histórico on the Pulseiras page.
-- **Laboratórios / experimentos** (migration `0003`): `experimentos` (laboratorio FK, nome, descricao, `inicio NOT NULL`, `fim` optional and may be in the future, `CHECK fim > inicio`) + `experimento_participantes` N:N (CASCADE on experiment delete; no overlap rule, one person can be in many). Not linked to pulseiras. `situacao` (agendado/em_andamento/encerrado) is computed (`repos/experimentos.situacao`, SQL filter in `listar`). `participantes` in POST/PATCH replaces the whole list. Lab with experiments → 409; pesquisador in any experiment can't be deleted. UI: Experimentos page (grouped by lab, filters, labs modal).
-- **Live** (stage c): `servicos/broadcaster.py` fans out JSON to one bounded `asyncio.Queue` per browser (full queue → `DESCONECTAR`, client reconnects and gets a snapshot). `servicos/vigia.py` ticks every 1 s and publishes only online↔offline transitions (`StatusPulseira.esta_online`, `OFFLINE_APOS_S`). `api/app.py` wires `pipeline.ao_evento` + vigia → `publicar_cartao`, and `allowlist.ao_mudar` → `{"tipo":"cadastro"}` (the allowlist only notifies when its content actually changed). `api/ao_vivo.py` builds `CartaoSaida` (one per active pulseira, never-seen ones as `sem_dados`), shared by `GET /api/status`, `WS /ws/ao-vivo` (`api/routers/ao_vivo.py`: snapshot on connect and on client `{"tipo":"snapshot"}`; then `leitura`/`status`/`cadastro`) and the Pulseiras status. AP names live in `pipeline.nomes_aps` (loaded at startup, updated by `ServidorAP(ao_novo_ap=...)`). Charts: `GET /api/leituras/recentes` (raw, ≤60 min) and `GET /api/leituras` (`date_bin` avg/min/max, auto step ≤ ~720 points, `repos/leituras.py`).
-- **Alertas** (stage d, migration `0004`): `limites` is a single row (`id = 1`), seeded from `.env` on startup (`repos/limites.obter_ou_criar`), editable via `PUT /api/limites` (applies to the motor immediately). `dominio/alertas.py` `MotorAlertas` is pure (time comes from readings and `verificar(agora, contatos)`): bpm_alto/bpm_baixo after `duracao_s` consecutive out-of-range readings (start = first one; one in-range reading resets/ends; extreme tracked), sem_sinal after `sem_sinal_s` without any advertisement (uses status `ultimo_contato`, so repeated payloads count), fora_do_braco after `fora_do_braco_s` of BPM 0; only for pulseiras with an atribuição; no BPM data (sem sinal/fora) closes BPM alerts; vínculo change closes all (`sincronizar_vinculos`). `servicos/alertas.py` `ServicoAlertas` queues motor events, persists them in order (`repos/alertas.py`; unique open alert per `(atribuicao_id, tipo)`), keeps open ones in memory for the snapshot and publishes `{"tipo":"alerta","evento":inicio|atualizacao|fim|reconhecido}`. Wired in `api/app.py`: pipeline events → `leitura`/`fora_do_braco`, `Vigia(ao_verificar=...)` → `verificar`, `allowlist.ao_mudar` → `sincronizar_vinculos`. Open alerts are closed on startup. Alerts are never deleted. UI: `BannerAlertas` (in `Layout`, all pages), red card, Alertas and Limites pages; no sound (user's choice).
-- **`simulador.py`**: builds AP-format frames (header [2] with the AP MAC); the parser tests reuse its encoders. `--sumir N --sumir-apos S` makes pulseira N stop after S seconds (tests sem sinal on a pulseira that had contact).
-- **Frontend**: React Router + TanStack Query + Mantine. Types come from `src/api/schema.d.ts`. FastAPI serves `frontend/dist` with SPA fallback for non-`/api`, non-`/ws` paths. Live state lives outside React in `src/aoVivo/armazenar.ts` (`useSyncExternalStore`; cards map + one `BufferCircular` per pulseira), fed by `src/aoVivo/conexao.ts` (single WS, backoff reconnect, refills buffers from `/api/leituras/recentes`, `cadastro` → `invalidarCadastros`); `AoVivoProvider` sits in `main.tsx`. uPlot charts (`componentes/GraficoBpm.tsx`) subscribe to buffer points and redraw via `requestAnimationFrame`, not React state. `frontend/.npmrc` sets `legacy-peer-deps` (openapi-typescript's peer is TS 5; we use TS 6).
+- **`servicos/limpeza.py`**: deletes `leituras_bpm` rows older than `RETENCAO_LEITURAS_DIAS` (default 2; 0 = keep all) on startup and hourly. It works in `ctid` batches over the BRIN index on `ts`. Only readings are deleted.
+- **Live updates:**
+  - **`servicos/broadcaster.py`:** one bounded queue per browser. A full queue → `DESCONECTAR`; the client reconnects and gets a snapshot.
+  - **`servicos/vigia.py`:** ticks every 1 s, publishes only online↔offline transitions (`OFFLINE_APOS_S`) and drives the time-based alerts.
+- **Alerts:**
+  - **`dominio/alertas.py` `MotorAlertas`** is pure; time comes from readings and from `verificar(agora, contatos)`. Rules:
+    - bpm_alto / bpm_baixo after `duracao_s` of consecutive out-of-range readings; one in-range reading resets or ends it; the extreme value is tracked; BPM 0 is not "baixo";
+    - sem_sinal is based on the status' last contact;
+    - fora_do_braco after a prolonged BPM 0;
+    - only pulseiras with an atribuição trigger alerts;
+    - a vínculo change closes them.
+  - **`servicos/alertas.py` `ServicoAlertas`:** persists in order (unique open alert per `(atribuicao_id, tipo)`), keeps open alerts in memory for the snapshot and publishes `{"tipo":"alerta","evento":inicio|atualizacao|fim|reconhecido}`.
+  - **`limites`:** a single row, seeded from `.env`, edited via `PUT /api/limites`.
+  - Open alerts are closed on startup. Alerts are never deleted. There is no sound (user's choice).
 
-- **Auth** (stage f, migration `0006`): `usuarios` (email CNPEM = login, argon2 hash via `dominio/senhas.py`, `papel` admin|leitor, `versao_sessao`) and `auditoria` (never deleted). No sessions table and no time expiry (user's choice): `api/sessao.py` issues a signed cookie `redenb4_sessao` = `{uid, v}` (itsdangerous, `SEGREDO_SESSAO`, HttpOnly, SameSite=Lax, 10-year max-age); a request is valid only if the user is active and `v == versao_sessao`, which `repos/usuarios.py` bumps on deactivate, password change/reset and "sair de todos". `api/deps.py`: `usuario_atual` (401) on every router (`dependencies=[Depends(usuario_atual)]`), `exigir_admin` (403), and `admin_auditado(acao, entidade, param_id)` — a yield dependency on each mutating route that requires admin and, only if the route succeeds, writes the audit row with the path id and the JSON body (passwords masked in `repos/auditoria._limpar`). Leitor can read everything and acknowledge alerts (`reconhecido_por` = "Nome <email>"). `/ws/ao-vivo` checks the cookie on connect and every 60 s, closing with **4401** (frontend then goes to `/login`). Last active admin can't be demoted/deactivated; nobody deactivates themselves. Login: 5 wrong passwords → 1 min block (in memory). `api/app.py` rejects mutations whose `Origin` ≠ `Host` and warns at startup if there are no users or `SEGREDO_SESSAO` is a default. The simulator's `--cadastrar` writes to the DB directly. Frontend: `src/sessao/` (`useSessao`, `usePodeEditar`, `RotaProtegida`, `SoAdmin`), public `/login`, `AoVivoProvider` only inside the protected route, edit controls hidden for leitor, Usuários and Auditoria pages (admin). Tests log in via `tests/ajudantes.py` (`criar_usuario_teste`, `entrar`).
+### API (`api/`)
 
-Legacy, kept on purpose: `App/servidor_ws.py` (old CSV server, the user's basic no-DB sanity test; run from `backend/` with `uv run --no-sync python ..\App\servidor_ws.py`, needs port 8765 free) and `device_config.py` (used by it and by `importar-macs`). There is no root `.venv` anymore. `scripts/diagnostico/` holds the old experiment scripts; the BLE ones need `uv run --no-sync --with bleak ...`. Real hardware was validated on 2026-11-26 (AP + 2 Polar Verity Sense).
+- **`api/app.py`:**
+  - loads `aps.yaml`; builds the allowlist, pipeline, broadcaster, vigia, alert motor/service and cleanup task;
+  - serves `frontend/dist` with SPA fallback for non-`/api`, non-`/ws` paths;
+  - rejects mutations whose `Origin` ≠ `Host`;
+  - warns at startup if there are no users or `SEGREDO_SESSAO` is a default value.
+- **Live data:**
+  - **`api/ao_vivo.py`** builds `CartaoSaida`: one per active pulseira, with never-seen ones as `sem_dados`; it includes `ap` (AP name) and `zona`;
+  - **`GET /api/status`** returns the same cards;
+  - **`WS /ws/ao-vivo`** (`routers/ao_vivo.py`) sends a snapshot (cards + open alerts) on connect and on the client message `{"tipo":"snapshot"}`, then `leitura`/`status`/`cadastro`/`alerta`.
+- **Charts:** `GET /api/leituras/recentes` (raw, ≤60 min) and `GET /api/leituras` (`date_bin` avg/min/max, auto step ≤ ~720 points).
+- **Auth:**
+  - **Model:** `usuarios` (login = CNPEM e-mail, argon2 via `dominio/senhas.py`, `papel` admin|leitor, `versao_sessao`).
+  - **Session:** no sessions table and **no time expiry** (user's choice). `api/sessao.py` issues the signed cookie `redenb4_sessao` = `{uid, v}` (itsdangerous, `SEGREDO_SESSAO`, HttpOnly, SameSite=Lax, 10-year max-age).
+  - **Validity:** a request is valid only if the user is active and `v == versao_sessao`. That version is bumped on deactivate, password change/reset and "sair de todos".
+  - **`api/deps.py`:** `usuario_atual` (401) on every router; `exigir_admin` (403); `admin_auditado(acao, entidade, param_id)`, a yield dependency on each mutating route that requires admin and, only if the route succeeds, writes the `auditoria` row (path id + JSON body, passwords masked).
+  - **Leitor** reads everything and acknowledges alerts (`reconhecido_por` = "Nome <email>").
+  - **WebSocket:** the cookie is checked on connect and every 60 s; invalid sessions are closed with **4401**.
+  - **Protections:** the last active admin can't be demoted or deactivated; nobody deactivates themselves; 5 wrong passwords block that e-mail for 1 min (in memory).
+- **Routers** (`api/routers/`): auth, usuarios, auditoria, pulseiras, pesquisadores, atribuicoes, laboratorios, experimentos, limites, alertas, leituras, ao_vivo.
 
-## Roadmap (staged commits on branch `dashboard`)
+### Data model (`db/models.py`, migrations `backend/alembic/versions/0001`–`0007`)
 
-(a) pulseiras + dynamic allowlist ✔ · (b1) pesquisadores + atribuições ✔ · (b2) laboratórios + experimentos ✔ · (c) live dashboard (WS `/ws/ao-vivo`, uPlot, detail page) ✔ · (d) alertas (global limits + duration, sem sinal, fora do braço, acknowledge) ✔ · retention 2 days ✔ · ~~(e) history/CSV export~~ (cancelled by the user: not needed for now) · (f) auth (roles admin/leitor, non-expiring session, auditoria) ✔.
+`timestamptz` everywhere.
+
+| table | notes |
+|---|---|
+| `pulseiras` | `macaddr UNIQUE`; removing one with history (readings or atribuições) soft-deletes it (`removida_em`); re-registering the MAC restores it |
+| `pesquisadores` | e-mail unique, lowercase, domain checked against `DOMINIO_EMAIL` in `api/schemas.py`; anyone with an atribuição or experiment can't be deleted, only deactivated |
+| `atribuicoes` | who wears which pulseira; `inicio = now()` (no backdating), `fim NULL` = active; `btree_gist` `EXCLUDE` on `tstzrange` per pulseira and per pesquisador; only INSERT and `UPDATE fim` (SQLSTATE 23P01 → 409); deactivating a pulseira or pesquisador closes its active atribuição in the same transaction |
+| `laboratorios`, `experimentos`, `experimento_participantes` | `situacao` is computed; not linked to pulseiras; `participantes` in POST/PATCH replaces the whole list |
+| `leituras_bpm` | PK `(id, ts)`, TimescaleDB-compatible; BRIN on `ts`; columns `atribuicao_id` and `ap_id` |
+| `aps` | `identificador` = network MAC, `nome`, `zona`, `radio_ble`; older IP/radio-identified rows are history only |
+| `limites`, `alertas` | see Alerts |
+| `usuarios`, `auditoria` | `auditoria.detalhes` is jsonb; never deleted |
+
+### Frontend (`frontend/src/`)
+
+React Router + TanStack Query + Mantine + uPlot. Types come from `api/schema.d.ts`, which is generated.
+- **`sessao/`:** `useSessao`, `usePodeEditar`, `RotaProtegida`, `SoAdmin`. `/login` is public; everything else is protected. Edit controls are hidden for the leitor.
+- **`aoVivo/`:**
+  - live state lives outside React in `armazenar.ts` (`useSyncExternalStore`: cards, open alerts, one `BufferCircular` per pulseira);
+  - it is fed by `conexao.ts` (single WS, backoff reconnect, refill from `/api/leituras/recentes`, 4401 → login);
+  - `AoVivoProvider` mounts only inside the protected route.
+- **Charts:** `componentes/GraficoBpm.tsx` (uPlot) subscribes to buffer points and redraws via `requestAnimationFrame`, not React state. Dates are dd/mm in America/Sao_Paulo.
+- **Pages:** Login, Dashboard (zone filter buttons, cards with Zona), DetalhePulseira, Pulseiras (Zona column), Pesquisadores, Experimentos, Alertas, Limites, Usuarios, Auditoria.
+- **Layout:** `BannerAlertas` in `Layout`, user menu, light/dark toggle.
+
+### Simulator (`simulador.py`)
+
+- Builds AP-format frames, including header [2] with the AP MAC. The parser tests reuse its encoders.
+- `--cadastrar` writes to the DB directly.
+- `--aps N` opens one connection per AP, using the `aps.yaml` MACs in order.
+- `--andar` moves a pulseira between APs.
+
+## Kept on purpose
+
+- `App/servidor_ws.py`: the old CSV server, kept as the user's basic no-DB sanity test. Run it from `backend/` with `uv run --no-sync python ..\App\servidor_ws.py`; it needs port 8765 free.
+- `device_config.py`: used by `App/servidor_ws.py` and by `importar-macs`.
+- `scripts/diagnostico/`: old BLE experiments; run them with `uv run --no-sync --with bleak ...`.
+- There is no root `.venv`.
+
+## Decisions and scope
+
+- **History/CSV export** was cancelled by the user.
+- **Readings are kept for 2 days:** about 73k readings per pulseira per day.
+- **Limits are global only**, with no per-person limits.
+- **Sessions never expire.**
+- **Configuration is file-based:** APs and zones are configured in `aps.yaml`, not through the UI.
