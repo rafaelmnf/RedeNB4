@@ -113,7 +113,11 @@ export function CardPulseira({ c, janelaS, link = true }: { c: Cartao; janelaS: 
       <Group gap="lg" mt="xs" wrap="nowrap">
         <Info rotulo="RSSI" valor={c.rssi != null ? `${Math.round(c.rssi)} dBm` : "—"} />
         <Info rotulo="Distância" valor={c.distancia_m != null ? `~${c.distancia_m.toFixed(1)} m` : "—"} />
-        <Info rotulo="AP" valor={c.ap ?? "—"} />
+        <Tooltip label={c.ap ? `AP mais próximo: ${c.ap}` : "Nenhum AP ouviu esta pulseira ainda"}>
+          <div>
+            <Info rotulo="Zona" valor={c.zona ?? (c.ap ? "sem zona" : "—")} />
+          </div>
+        </Tooltip>
         <Tooltip label={formatarDataHora(c.ultimo_contato)}>
           <div>
             <Info

@@ -133,7 +133,9 @@ A página inicial (http://127.0.0.1:8000) mostra um card para cada pulseira ativ
 Cada card mostra:
 - quem está usando a pulseira, ou "Não vinculada";
 - o BPM em destaque e um gráfico da janela escolhida (1, 5 ou 15 min);
-- RSSI, distância estimada, AP e há quanto tempo foi o último contato.
+- a **zona** onde a pulseira está (a do AP mais próximo), o RSSI, a distância estimada e há quanto tempo foi o último contato.
+
+Com mais de uma zona, botões no topo filtram o Dashboard: **Todas**, uma por zona e "Sem zona", que só aparece se houver alguma. A escolha fica lembrada no navegador.
 
 O card muda de aparência conforme o estado:
 - **cinza** ("sem sinal"): sem nenhum advertisement há mais de `OFFLINE_APOS_S` segundos (padrão 15);
@@ -230,6 +232,38 @@ uv run redenb4 simular --n 3 --baixo 1 --sumir 3 --fora 2
 | `--sumir N…` | para de enviar (simula falta de sinal) |
 | `--fora N…` | BPM 0 (pulseira fora do braço) |
 | `--intervalo S` | segundos entre frames (padrão 1) |
+| `--aps N` | simula N APs, com uma conexão cada e os MACs do `aps.yaml`, na ordem. Cada pulseira fica perto de um deles, mas é ouvida por todos |
+| `--andar N…` | pulseiras que vão e voltam entre os APs a cada ~30 s (mudam de zona) |
+
+## Vários APs e zonas
+
+Cada AP cobre uma **zona**, uma área que pode abranger vários laboratórios. Os APs e as suas zonas ficam no arquivo **`aps.yaml`**, na raiz do projeto:
+
+```yaml
+aps:
+  - mac: "90:4c:81:ce:10:e6"   # MAC de rede do AP (etiqueta / "show ap")
+    nome: AP-NB4-01
+    zona: "Zona 1"
+  - mac: "90:4c:81:ce:52:ee"
+    nome: AP-NB4-02
+    zona: "Zona 2"
+```
+
+Depois de mudar o arquivo, reinicie o servidor. O log mostra cada AP que conecta, já com o nome e a zona: `AP 90:4C:81:CE:10:E6 em 192.168.50.2 identificado: AP-NB4-01 (Zona 1)`. Um AP que conectar e não estiver no arquivo funciona normalmente, mas as pulseiras que ele ouvir aparecem como "sem zona", e o log avisa para incluí-lo.
+
+**Como a zona é escolhida.** Quando os dois APs ouvem a mesma pulseira, o mesmo advertisement chega duas vezes. O servidor escolhe um AP "dono" para cada pulseira, o mais próximo pelo sinal (RSSI suavizado), e **só as leituras desse AP são usadas**. Por isso não há leitura duplicada no banco, nos gráficos nem nos alertas. A troca de zona acontece quando:
+- outro AP passa a ouvir a pulseira pelo menos `ZONA_HISTERESE_DB` dB melhor (padrão 6), sem parar, por `ZONA_CONFIRMACAO_S` segundos (padrão 4);
+- ou o AP atual deixa de ouvir a pulseira por `ZONA_PERDA_S` segundos (padrão 6).
+
+Essa margem evita que a zona fique pulando quando a pessoa está parada na fronteira entre dois APs. Se a zona demorar para trocar, diminua os valores no `.env`. Se ficar oscilando, aumente.
+
+Para testar sem os APs: `uv run redenb4 simular --n 3 --aps 2 --andar 1 --cadastrar`. A pulseira 1 alterna de zona a cada ~30 s.
+
+No Aruba Instant, os APs do mesmo cluster usam o mesmo perfil de IoT, e cada AP abre a sua própria conexão com o servidor. Se um AP não aparecer no log, confira:
+- se o rádio BLE dele está ligado;
+- se ele alcança `192.168.50.10:8765`.
+
+Com `uv run redenb4 servidor --dump`, o servidor mostra o cabeçalho do primeiro frame de cada AP.
 
 ## Desenvolvimento
 

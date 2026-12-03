@@ -2299,6 +2299,17 @@
             ],
             "title": "Ap"
           },
+          "zona": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zona"
+          },
           "bateria": {
             "anyOf": [
               {
@@ -2329,6 +2340,7 @@
           "distancia_m",
           "ap_id",
           "ap",
+          "zona",
           "bateria"
         ],
         "title": "CartaoSaida",
@@ -3301,6 +3313,17 @@
               }
             ],
             "title": "Ap"
+          },
+          "zona": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zona"
           },
           "fora_do_braco": {
             "type": "boolean",

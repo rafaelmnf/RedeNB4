@@ -29,7 +29,7 @@ CONFERIR_SESSAO_S = 60
 
 def _cartoes(app) -> list[CartaoSaida]:
     s = app.state
-    return cartoes(s.allowlist, s.pipeline, s.config, s.pipeline.nomes_aps)
+    return cartoes(s.allowlist, s.pipeline, s.config, s.pipeline.aps)
 
 
 def snapshot(app) -> str:

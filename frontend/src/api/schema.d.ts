@@ -637,6 +637,8 @@ export interface components {
             ap_id: number | null;
             /** Ap */
             ap: string | null;
+            /** Zona */
+            zona: string | null;
             /** Bateria */
             bateria: number | null;
         };
@@ -956,6 +958,8 @@ export interface components {
             ap_id: number | null;
             /** Ap */
             ap?: string | null;
+            /** Zona */
+            zona?: string | null;
             /** Fora Do Braco */
             fora_do_braco: boolean;
             /** Bateria */

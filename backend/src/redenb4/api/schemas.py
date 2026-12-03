@@ -52,7 +52,8 @@ class StatusSaida(BaseModel):
     rssi: float | None
     distancia_m: float | None
     ap_id: int | None
-    ap: str | None = None           # nome do AP que ouviu por último
+    ap: str | None = None           # nome do AP mais próximo (o que está coletando)
+    zona: str | None = None         # zona desse AP (aps.yaml); None = sem zona
     fora_do_braco: bool
     bateria: int | None
 
@@ -75,7 +76,8 @@ class CartaoSaida(BaseModel):
     rssi: float | None
     distancia_m: float | None
     ap_id: int | None
-    ap: str | None
+    ap: str | None                  # AP mais próximo (o que está coletando)
+    zona: str | None                # zona desse AP (aps.yaml); None = sem zona
     bateria: int | None
 
 

@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api/pulseiras", tags=["pulseiras"], dependencies=[De
 def _status(pipeline, pulseira_id: int) -> StatusSaida | None:
     if pipeline is None:
         return None
-    return status_saida(pipeline.status.get(pulseira_id), pipeline.config, pipeline.nomes_aps)
+    return status_saida(pipeline.status.get(pulseira_id), pipeline.config, pipeline.aps)
 
 
 def _saida(p, pipeline, ativa=None) -> PulseiraSaida:

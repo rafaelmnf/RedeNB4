@@ -29,8 +29,8 @@ class Base(DeclarativeBase):
 
 
 class Ap(Base):
-    """Ponto de acesso que encaminha a telemetria. Identificado pelo MAC do rádio BLE
-    (campo [6] de cada entrada do frame), que não muda com DHCP."""
+    """Ponto de acesso que encaminha a telemetria. Identificado pelo MAC de rede do AP
+    (cabeçalho [2] de cada frame), o mesmo do aps.yaml. nome e zona vêm do aps.yaml."""
 
     __tablename__ = "aps"
 
@@ -38,6 +38,7 @@ class Ap(Base):
     nome: Mapped[str] = mapped_column(String(100))
     identificador: Mapped[str] = mapped_column(String(100), unique=True)
     zona: Mapped[str | None] = mapped_column(String(100))
+    radio_ble: Mapped[str | None] = mapped_column(String(17))   # MAC do rádio BLE (diagnóstico)
     criado_em: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

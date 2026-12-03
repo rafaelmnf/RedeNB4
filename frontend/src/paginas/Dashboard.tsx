@@ -11,6 +11,25 @@ const JANELAS = [
   { value: "900", label: "15 min" },
 ];
 const CHAVE_JANELA = "dashboard.janela";
+const CHAVE_ZONA = "dashboard.zona";
+const TODAS = "__todas__";
+const SEM_ZONA = "__sem_zona__";
+
+function lerSalvo(chave: string, padrao: string): string {
+  try {
+    return localStorage.getItem(chave) ?? padrao;
+  } catch {
+    return padrao;
+  }
+}
+
+function salvar(chave: string, valor: string) {
+  try {
+    localStorage.setItem(chave, valor);
+  } catch {
+    // armazenamento indisponível: só não lembra a escolha
+  }
+}
 
 function janelaSalva(): string {
   try {
@@ -37,18 +56,36 @@ export function Dashboard() {
   const cartoes = useCartoes();
   const conexao = useConexao();
   const [janela, setJanela] = useState(janelaSalva);
+  const [zonaSalva, setZona] = useState(() => lerSalvo(CHAVE_ZONA, TODAS));
 
   function trocarJanela(v: string) {
     setJanela(v);
-    try {
-      localStorage.setItem(CHAVE_JANELA, v);
-    } catch {
-      // ignora
-    }
+    salvar(CHAVE_JANELA, v);
   }
 
+  function trocarZona(v: string) {
+    setZona(v);
+    salvar(CHAVE_ZONA, v);
+  }
+
+  // Zonas que aparecem agora (cada pulseira está na zona do AP mais próximo).
+  const zonas = [...new Set(cartoes.map((c) => c.zona).filter((z): z is string => !!z))].sort((a, b) =>
+    a.localeCompare(b, "pt-BR"),
+  );
+  const temSemZona = cartoes.some((c) => !c.zona);
+  const opcoesZona = [
+    { value: TODAS, label: "Todas" },
+    ...zonas.map((z) => ({ value: z, label: z })),
+    ...(temSemZona && zonas.length > 0 ? [{ value: SEM_ZONA, label: "Sem zona" }] : []),
+  ];
+  // zona salva que não existe mais (pulseiras saíram dela): mostra todas
+  const zona = opcoesZona.some((o) => o.value === zonaSalva) ? zonaSalva : TODAS;
+  const visiveis = cartoes.filter((c) =>
+    zona === TODAS ? true : zona === SEM_ZONA ? !c.zona : c.zona === zona,
+  );
+
   const contagem = { online: 0, offline: 0, sem_dados: 0 };
-  for (const c of cartoes) {
+  for (const c of visiveis) {
     const e = estadoDoCartao(c);
     if (e === "sem_dados") contagem.sem_dados++;
     else if (e === "offline") contagem.offline++;
@@ -70,6 +107,15 @@ export function Dashboard() {
         </Group>
       </Group>
 
+      {opcoesZona.length > 2 && (
+        <Group mb="md" gap="sm">
+          <Text size="sm" c="dimmed">
+            Zona:
+          </Text>
+          <SegmentedControl data={opcoesZona} value={zona} onChange={trocarZona} />
+        </Group>
+      )}
+
       {conexao === "conectando" && cartoes.length === 0 && <Loader />}
       {conexao !== "conectando" && cartoes.length === 0 && (
         <Alert color="blue" title="Nenhuma pulseira ativa">
@@ -79,7 +125,7 @@ export function Dashboard() {
       )}
 
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3, xl: 4 }}>
-        {cartoes.map((c) => (
+        {visiveis.map((c) => (
           <CardPulseira key={c.pulseira_id} c={c} janelaS={Number(janela)} />
         ))}
       </SimpleGrid>
