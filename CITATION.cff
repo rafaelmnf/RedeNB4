@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "Se você usar este software, por favor cite-o conforme abaixo."
+title: "RedeNB4"
+type: software
+authors:
+  - family-names: "Martiniano Nogueira Filho"
+    given-names: "Rafael"
+repository-code: "https://github.com/rafaelmnf/RedeNB4"
+license: MIT
+date-released: 2026-12-09
